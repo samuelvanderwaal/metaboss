@@ -167,7 +167,7 @@ pub fn mint_from_files(
             &priority,
         ) {
             Ok(_) => (),
-            Err(e) => error!("Failed to mint {:?}: {}", &path, e),
+            Err(e) => error!("Failed to mint {:?}: {}", path, e),
         }
     });
 
@@ -221,7 +221,7 @@ pub fn mint_from_uris(
                     &priority,
                 ) {
                     Ok(_) => (),
-                    Err(e) => println!("Failed to mint {:?}: {}", &uri, e),
+                    Err(e) => println!("Failed to mint {:?}: {}", uri, e),
                 }
             });
     } else {
@@ -260,7 +260,7 @@ pub fn mint_from_uris(
                         mint_account: Some(m),
                     },
                     Err(e) => {
-                        error!("Failed to mint {:?}: {}", &uri, e);
+                        error!("Failed to mint {:?}: {}", uri, e);
                         MintResult {
                             uri: uri.clone(),
                             mint_account: None,
@@ -419,7 +419,7 @@ pub fn mint_fungible(
         mint_address, amount
     );
 
-    println!("Created in tx: {:?}", &sig);
+    println!("Created in tx: {:?}", sig);
 
     Ok(())
 }
@@ -493,8 +493,8 @@ pub fn mint_one<P: AsRef<Path>>(
         sized,
         priority.clone(),
     )?;
-    info!("Tx sig: {:?}\nMint account: {:?}", &tx_id, &mint_account);
-    let message = format!("Tx sig: {:?}\nMint account: {:?}", &tx_id, &mint_account,);
+    info!("Tx sig: {:?}\nMint account: {:?}", tx_id, mint_account);
+    let message = format!("Tx sig: {:?}\nMint account: {:?}", tx_id, mint_account,);
     println!("{message}");
     if sign {
         sign_one(
@@ -753,8 +753,8 @@ fn mint_edition(
         || client.send_and_confirm_transaction(&tx),
     );
     let sig = res?;
-    println!("Edition with mint: {:?}", &new_mint);
-    println!("Created in tx: {:?}", &sig);
+    println!("Edition with mint: {:?}", new_mint);
+    println!("Created in tx: {:?}", sig);
 
     Ok((sig, new_mint))
 }

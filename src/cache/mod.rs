@@ -396,7 +396,7 @@ pub trait Action {
                 counter += 1;
                 println!(
                     "{}/{} updates failed. Retrying. . .",
-                    &update_failed.len(),
+                    update_failed.len(),
                     update_tasks_len
                 );
                 cache.update_errors(update_failed);
