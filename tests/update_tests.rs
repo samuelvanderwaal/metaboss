@@ -385,5 +385,95 @@ fn test_uri_all_resume_missing_mint_fails_gracefully() -> Result<()> {
         output.stderr
     );
 
+    // The check runs before anything is sent, so the cache file is left as it was.
+    let cache_after: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cache_file)?)?;
+    assert_eq!(
+        cache_after, cache_data,
+        "cache file should be untouched when the run is rejected"
+    );
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: symbol-all resumed from a cache file keeps only the mints that still
+// fail, and removes the cache file once every mint succeeds
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "requires solana-test-validator (run with --ignored)"]
+fn test_symbol_all_resume_rewrites_then_removes_cache() -> Result<()> {
+    let mut ctx = TestContext::new()?;
+    let temp_dir = ctx.create_temp_dir("symbol-all-resume");
+
+    let mint = mint_test_nft(&ctx, &temp_dir)?;
+    // A valid address with no metadata account: its update always fails.
+    let missing_mint = Keypair::new().pubkey().to_string();
+
+    let cache_file = temp_dir.join("symbol_cache.json");
+    let cache_file_str = cache_file.to_string_lossy().to_string();
+    let write_cache = |mints: &[&str]| -> Result<()> {
+        let cache: serde_json::Map<String, serde_json::Value> = mints
+            .iter()
+            .map(|m| {
+                (
+                    m.to_string(),
+                    serde_json::json!({ "error": "earlier failure" }),
+                )
+            })
+            .collect();
+        std::fs::write(&cache_file, serde_json::to_string(&cache)?)?;
+        Ok(())
+    };
+
+    // Round 1: one mint succeeds, the other still fails after a retry.
+    write_cache(&[&mint, &missing_mint])?;
+    let output = ctx.run_metaboss(&[
+        "update",
+        "symbol-all",
+        "-k",
+        &ctx.keypair_path,
+        "--cache-file",
+        &cache_file_str,
+        "--new-symbol",
+        "RSME",
+        "--retries",
+        "1",
+    ]);
+    assert_success(&output);
+
+    let metadata = decode_onchain_metadata(&ctx, &mint)?;
+    assert_eq!(trim_null(&metadata.symbol), "RSME");
+
+    let cache: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(&cache_file)?)?;
+    let remaining: Vec<&String> = cache.keys().collect();
+    assert_eq!(
+        remaining,
+        vec![&missing_mint],
+        "only the failing mint stays in the cache"
+    );
+
+    // Round 2: every mint in the cache succeeds, so the cache file is removed.
+    write_cache(&[&mint])?;
+    let output = ctx.run_metaboss(&[
+        "update",
+        "symbol-all",
+        "-k",
+        &ctx.keypair_path,
+        "--cache-file",
+        &cache_file_str,
+        "--new-symbol",
+        "DONE",
+    ]);
+    assert_success(&output);
+
+    let metadata = decode_onchain_metadata(&ctx, &mint)?;
+    assert_eq!(trim_null(&metadata.symbol), "DONE");
+    assert!(
+        !cache_file.exists(),
+        "cache file should be removed once every mint succeeds"
+    );
+
     Ok(())
 }

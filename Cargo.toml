@@ -54,4 +54,4 @@ spl-token-metadata-interface = "~0.7"
 spl-token-group-interface = "~0.6"
 structopt = "0.3.26"
 thiserror = "1.0.51"
-tokio = "1.35.1"
+tokio = { version = "1.35.1", features = ["macros", "rt-multi-thread", "sync", "time"] }

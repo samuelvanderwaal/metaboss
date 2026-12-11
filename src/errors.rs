@@ -21,18 +21,6 @@ pub type MintAddress = String;
 pub type NetworkError = String;
 
 #[derive(Error, Debug)]
-pub enum MigrateError {
-    #[error("Migration failed for mint {0}: {1}")]
-    MigrationFailed(MintAddress, NetworkError),
-}
-
-#[derive(Error, Debug)]
-pub enum UpdateError {
-    #[error("Action failed for mint {0}: {1}")]
-    UpdateFailed(MintAddress, NetworkError),
-}
-
-#[derive(Error, Debug)]
 pub enum ActionError {
     #[error("Action failed for mint {0}: {1}")]
     ActionFailed(MintAddress, NetworkError),
@@ -83,28 +71,6 @@ mod tests {
             msg.starts_with("Client Error: '"),
             "unexpected display: {msg}"
         );
-    }
-
-    // MigrateError tests
-
-    #[test]
-    fn migrate_error_display() {
-        let err = MigrateError::MigrationFailed(
-            "AbcDef123".to_string(),
-            "connection refused".to_string(),
-        );
-        assert_eq!(
-            err.to_string(),
-            "Migration failed for mint AbcDef123: connection refused"
-        );
-    }
-
-    // UpdateError tests
-
-    #[test]
-    fn update_error_display() {
-        let err = UpdateError::UpdateFailed("mint123".to_string(), "tx failed".to_string());
-        assert_eq!(err.to_string(), "Action failed for mint mint123: tx failed");
     }
 
     // ActionError tests
