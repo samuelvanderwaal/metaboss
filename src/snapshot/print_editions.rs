@@ -5,7 +5,6 @@ use metaboss_lib::{
     snapshot::get_metadata_accounts_by_creator,
 };
 use mpl_token_metadata::accounts::Edition;
-use rayon::prelude::*;
 
 use crate::spinner::create_spinner;
 
@@ -94,7 +93,7 @@ pub async fn snapshot_print_editions(args: SnapshotPrintEditionsArgs) -> Result<
     println!("Writing to file...");
     let mut file = File::create(format!(
         "{}/{}_mint_accounts.json",
-        args.output, &args.master_mint
+        args.output, args.master_mint
     ))?;
     serde_json::to_writer_pretty(&mut file, &edition_mints)?;
 

@@ -45,7 +45,7 @@ pub fn sign_one(
     info!(
         "Signing metadata: {} with creator: {}",
         metadata_pubkey,
-        &creator.pubkey()
+        creator.pubkey()
     );
 
     let sig = sign(client, &creator, metadata_pubkey, priority)?;

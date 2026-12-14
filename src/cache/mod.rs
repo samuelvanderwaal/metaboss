@@ -126,7 +126,10 @@ pub struct RunActionArgs {
     pub priority: Priority,
 }
 
+// The `Action` trait and helpers below this module belong above it; the
+// pending batch-engine refactor moves them, so suppress until it lands.
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use crate::errors::ActionError;
@@ -396,7 +399,7 @@ pub trait Action {
                 counter += 1;
                 println!(
                     "{}/{} updates failed. Retrying. . .",
-                    &update_failed.len(),
+                    update_failed.len(),
                     update_tasks_len
                 );
                 cache.update_errors(update_failed);
