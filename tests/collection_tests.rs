@@ -235,3 +235,54 @@ fn test_collections_set_size() -> Result<()> {
 
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Test 4: Migrate a mint list into a collection with `collections migrate`
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "requires solana-test-validator (run with --ignored)"]
+fn test_collections_migrate_mint_list() -> Result<()> {
+    let mut ctx = TestContext::new()?;
+    let temp_dir = ctx.create_temp_dir("migrate");
+
+    let collection_mint = mint_collection_nft(&ctx, &temp_dir)?;
+    let child_mints = vec![
+        mint_test_nft(&ctx, &temp_dir)?,
+        mint_test_nft(&ctx, &temp_dir)?,
+    ];
+
+    let mint_list = temp_dir.join("migrate_mints.json");
+    std::fs::write(&mint_list, serde_json::to_string(&child_mints)?)?;
+    let mint_list_str = mint_list.to_string_lossy().to_string();
+    let output_file = temp_dir.join("migrate_cache.json");
+    let output_file_str = output_file.to_string_lossy().to_string();
+
+    let output = ctx.run_metaboss(&[
+        "collections",
+        "migrate",
+        "-k",
+        &ctx.keypair_path,
+        "--mint-address",
+        &collection_mint,
+        "-L",
+        &mint_list_str,
+        "--output-file",
+        &output_file_str,
+    ]);
+    assert_success(&output);
+
+    for child in &child_mints {
+        let metadata = decode_onchain_metadata(&ctx, child)?;
+        let collection = metadata
+            .collection
+            .expect("child NFT should have a collection after migrate");
+        assert_eq!(collection.key.to_string(), collection_mint);
+        assert!(collection.verified, "collection should be verified");
+    }
+    assert!(
+        !output_file.exists(),
+        "no cache file should be written when every mint succeeds"
+    );
+
+    Ok(())
+}

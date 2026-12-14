@@ -48,21 +48,21 @@ solana config set --url <rpc url> --keypair <path to keypair file>
 
 #### Retry Flow and Cache File
 
-The `migrate` command rapidly fires off a lot of network requests to try to migrate over your collection as quickly as possible. If some of them fail, it keeps track of them and will automatically retry them based on the maximum number of retries you specify with the `--retries` option. (Defaults to one retry.)
+The `migrate` command rapidly fires off a lot of network requests to try to migrate over your collection as quickly as possible. If some of them fail, it keeps track of them and will automatically retry them based on the maximum number of retries you specify with the `--retries` option. (Defaults to no retries.)
 
 ![retry flow](./images/retry_flow.png)
 
 
 
-If it hits the maximum number of retries with errors remaining, it will write them to the cache file (`metaboss-cache-migrate-collections.json`).
+If it hits the maximum number of retries with errors remaining, it will write them to the cache file (`mb-cache-migrate.json` by default). The cache file is only written once the run ends, so a cache file from an earlier run is left as it is if the command is stopped part-way through.
 
 To retry from a cache file, you can use the `--cache-file` option.
 
 ```metaboss
-metaboss collections migrate -k my_keypair.json --cache-file metaboss-cache-migrate-collections.json --mint-address 9wtpdjMysSphxipTSJi7pYWGzSZFm2PRFtQucJiiXUzq
+metaboss collections migrate -k my_keypair.json --cache-file mb-cache-migrate.json --mint-address 9wtpdjMysSphxipTSJi7pYWGzSZFm2PRFtQucJiiXUzq
 ```
 
-This will read the items from the cache file and retry them.
+This will read the items from the cache file and retry them. The items that still fail are written back to the same file. If every item succeeds, the cache file is removed.
 
 When retrying, if you consistently end up with the same number being retried each time it probably indicates those items cannot be migrated for some reason. Check the errors on the items that failed to migrate.
 
@@ -71,10 +71,10 @@ Example cache file:
 ```json
 {
     "FqKGC9CCVThn857VAyZtZQq5L31njnbeUTe1JoCsCX8J": {
-        "error": "Migration failed with error: RPC response error -32002: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x39 [5 log messages]"
+        "error": "Action failed for mint FqKGC9CCVThn857VAyZtZQq5L31njnbeUTe1JoCsCX8J: RPC response error -32002: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x39 [5 log messages]"
     },
     "H7xrCZwA7oqsFeRcPsP6EEYHCxqq7atUBuuQAursXvWF": {
-        "error": "Migration failed with error: RPC response error -32002: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x39 [5 log messages]"
+        "error": "Action failed for mint H7xrCZwA7oqsFeRcPsP6EEYHCxqq7atUBuuQAursXvWF: RPC response error -32002: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x39 [5 log messages]"
     }
 }
 ```

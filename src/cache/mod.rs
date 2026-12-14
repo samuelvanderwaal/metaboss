@@ -1,7 +1,10 @@
-use anyhow::{anyhow, Result as AnyResult};
+mod batch;
+
+pub use batch::{run_batch, BatchConfig, BatchInput, BatchReport, MAX_IN_FLIGHT};
+
+use anyhow::Result as AnyResult;
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use log::info;
 use metaboss_lib::data::Priority;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -11,21 +14,15 @@ use solana_sdk::signature::Keypair;
 
 use std::{
     collections::HashMap,
-    fs::{File, OpenOptions},
     io::Write,
     ops::{Deref, DerefMut},
-    path::Path,
     sync::Arc,
 };
 
-use crate::{
-    constants::NANO_SECONDS_IN_SECOND, errors::ActionError,
-    limiter::create_rate_limiter_with_capacity, spinner::create_progress_bar, utils::find_tm_error,
-};
+use crate::{errors::ActionError, utils::find_tm_error};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Cache(pub IndexMap<String, CacheItem>);
-pub type CacheResults = Vec<Result<(), ActionError>>;
 
 impl Default for Cache {
     fn default() -> Self {
@@ -58,9 +55,8 @@ impl Cache {
         Ok(())
     }
 
-    pub fn update_errors(&mut self, errors: Vec<Result<(), ActionError>>) {
-        let errors = errors.iter().map(|r| r.as_ref()).map(Result::unwrap_err);
-
+    /// Replace the cache contents with `errors`, one entry per failed mint.
+    pub fn update_errors(&mut self, errors: Vec<ActionError>) {
         // Clear out old errors.
         self.clear();
 
@@ -69,7 +65,7 @@ impl Cache {
             Lazy::new(|| Regex::new(r" 0x[0-9a-fA-F]+").expect("Failed to create regex"));
 
         for error in errors {
-            match error {
+            match &error {
                 ActionError::ActionFailed(mint_address, _) => {
                     // Find hex codes in error message.
                     let error_message = if let Some(mat) = RE.find(&error.to_string()) {
@@ -103,6 +99,37 @@ pub enum NewValue {
     List(MintValues),
 }
 
+impl NewValue {
+    /// The new value to apply to `mint`. `None` only for a `List` that has no entry
+    /// for `mint`; [`NewValue::check_covers`] rules that out before a run starts.
+    pub fn value_for(&self, mint: &str) -> Option<&str> {
+        match self {
+            NewValue::None => Some(""),
+            NewValue::Single(value) => Some(value),
+            NewValue::List(values) => values.get(mint).map(String::as_str),
+        }
+    }
+
+    /// Check that there is a value for every mint, before any action is sent.
+    pub fn check_covers(&self, mints: &[String]) -> Result<(), ActionError> {
+        let NewValue::List(values) = self else {
+            return Ok(());
+        };
+
+        let missing: Vec<&String> = mints.iter().filter(|m| !values.contains_key(*m)).collect();
+        match missing.first() {
+            None => Ok(()),
+            Some(first) => Err(ActionError::ActionFailed(
+                first.to_string(),
+                format!(
+                    "mint found in cache but missing from input list ({} mint(s) missing in total)",
+                    missing.len()
+                ),
+            )),
+        }
+    }
+}
+
 pub struct BatchActionArgs {
     pub client: RpcClient,
     pub keypair: Keypair,
@@ -124,6 +151,54 @@ pub struct RunActionArgs {
     pub new_value: String,
     pub should_append: bool,
     pub priority: Priority,
+}
+
+/// A per-mint action that can be run over a whole mint list with [`Action::run`].
+#[async_trait]
+pub trait Action: 'static {
+    async fn action(args: RunActionArgs) -> Result<(), ActionError>;
+
+    fn name() -> &'static str;
+
+    async fn run(args: BatchActionArgs) -> AnyResult<()> {
+        let input = BatchInput::from_options(args.mint_list, args.cache_file)?;
+        // Fail before anything is sent, so nothing is half-applied and the cache
+        // file stays as it is.
+        args.new_value.check_covers(input.mints())?;
+
+        let config = BatchConfig {
+            name: Self::name().to_string(),
+            rate_limit: args.rate_limit,
+            retries: args.retries,
+            output_file: None,
+        };
+
+        let client = Arc::new(args.client);
+        let keypair = Arc::new(args.keypair);
+        let payer = Arc::new(args.payer);
+        let new_value = args.new_value;
+        let should_append = args.should_append;
+        let priority = args.priority;
+
+        run_batch(input, config, move |mint| {
+            let new_value = new_value
+                .value_for(&mint)
+                .expect("check_covers ensures every mint has a value")
+                .to_string();
+            Self::action(RunActionArgs {
+                client: Arc::clone(&client),
+                keypair: Arc::clone(&keypair),
+                payer: Arc::clone(&payer),
+                mint_account: mint,
+                new_value,
+                should_append,
+                priority: priority.clone(),
+            })
+        })
+        .await?;
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -176,15 +251,9 @@ mod tests {
     fn test_cache_update_errors_extracts_mint_addresses() {
         // Arrange
         let mut cache = Cache::new();
-        let errors: Vec<Result<(), ActionError>> = vec![
-            Err(ActionError::ActionFailed(
-                "mintAAA".to_string(),
-                "some error".to_string(),
-            )),
-            Err(ActionError::ActionFailed(
-                "mintBBB".to_string(),
-                "another error".to_string(),
-            )),
+        let errors: Vec<ActionError> = vec![
+            ActionError::ActionFailed("mintAAA".to_string(), "some error".to_string()),
+            ActionError::ActionFailed("mintBBB".to_string(), "another error".to_string()),
         ];
 
         // Act
@@ -207,10 +276,10 @@ mod tests {
             },
         );
 
-        let errors: Vec<Result<(), ActionError>> = vec![Err(ActionError::ActionFailed(
+        let errors: Vec<ActionError> = vec![ActionError::ActionFailed(
             "new_mint".to_string(),
             "new error".to_string(),
-        ))];
+        )];
 
         // Act
         cache.update_errors(errors);
@@ -225,10 +294,10 @@ mod tests {
     fn test_cache_update_errors_hex_code_in_message() {
         // Arrange
         let mut cache = Cache::new();
-        let errors: Vec<Result<(), ActionError>> = vec![Err(ActionError::ActionFailed(
+        let errors: Vec<ActionError> = vec![ActionError::ActionFailed(
             "mintHEX".to_string(),
             "Transaction failed with 0x1771".to_string(),
-        ))];
+        )];
 
         // Act
         cache.update_errors(errors);
@@ -247,10 +316,10 @@ mod tests {
     fn test_cache_update_errors_no_hex_code() {
         // Arrange
         let mut cache = Cache::new();
-        let errors: Vec<Result<(), ActionError>> = vec![Err(ActionError::ActionFailed(
+        let errors: Vec<ActionError> = vec![ActionError::ActionFailed(
             "mintNOHEX".to_string(),
             "Simple error without hex".to_string(),
-        ))];
+        )];
 
         // Act
         cache.update_errors(errors);
@@ -266,153 +335,34 @@ mod tests {
     }
 }
 
-#[async_trait]
-pub trait Action {
-    async fn action(args: RunActionArgs) -> Result<(), ActionError>;
+#[cfg(test)]
+mod new_value_tests {
+    use super::*;
 
-    fn name() -> &'static str;
+    #[test]
+    fn check_covers_accepts_single_and_none() {
+        let mints = vec!["a".to_string()];
+        assert!(NewValue::None.check_covers(&mints).is_ok());
+        assert!(NewValue::Single("x".into()).check_covers(&mints).is_ok());
+    }
 
-    async fn run(args: BatchActionArgs) -> AnyResult<()> {
-        if args.cache_file.is_some() && args.mint_list.is_some() {
-            return Err(anyhow!(
-                "Can only specify either a cache or a mint_list file."
-            ));
-        }
+    #[test]
+    fn check_covers_reports_mints_missing_from_list() {
+        let values = MintValues::from([("a".to_string(), "x".to_string())]);
+        let mints = vec!["a".to_string(), "b".to_string(), "c".to_string()];
 
-        // Default name, if we don't get an output_file option or a cache file.
-        let mut cache_file_name = format!("mb-cache-{}.json", Self::name());
-        let mut cache = Cache::new();
+        let err = NewValue::List(values).check_covers(&mints).unwrap_err();
 
-        let mut mint_list: Vec<String> = if let Some(mint_list) = args.mint_list {
-            mint_list
-        } else if let Some(cache_path) = args.cache_file {
-            println!("Retrying items from cache file. . .");
-            cache_file_name = cache_path;
+        let msg = err.to_string();
+        assert!(msg.contains("mint found in cache but missing from input list"));
+        assert!(msg.contains("2 mint(s) missing"));
+    }
 
-            let f = File::open(&cache_file_name)?;
-            let cache: Cache = serde_json::from_reader(f)?;
-            cache.0.keys().map(|k| k.to_string()).collect()
-        } else {
-            return Err(anyhow!(
-                "Please specify either a n mint_list file or a cache file."
-            ));
-        };
-
-        let f = if !Path::new(&cache_file_name).exists() {
-            File::create(&cache_file_name)?
-        } else {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .truncate(true)
-                .open(&cache_file_name)?
-        };
-
-        let mut counter = 0u8;
-        let client = Arc::new(args.client);
-        let keypair = Arc::new(args.keypair);
-        let payer = Arc::new(args.payer);
-
-        let delay = NANO_SECONDS_IN_SECOND / args.rate_limit;
-        let rate_limiter = create_rate_limiter_with_capacity(args.rate_limit as u32, delay as u32);
-
-        loop {
-            let remaining_mints = mint_list.clone();
-
-            let mint_length = remaining_mints.len();
-
-            info!("Sending network requests...");
-            let mut update_tasks = Vec::new();
-            let pb =
-                create_progress_bar("Sending network requests...", remaining_mints.len() as u64);
-
-            // Create a vector of futures to execute.
-            for mint_address in remaining_mints {
-                let mut rate_limiter = rate_limiter.clone();
-
-                let empty_string = String::new();
-
-                let new_value = match &args.new_value {
-                    NewValue::None => &empty_string,
-                    NewValue::Single(value) => value,
-                    NewValue::List(values) => match values.get(&mint_address) {
-                        Some(v) => v,
-                        None => {
-                            return Err(ActionError::ActionFailed(
-                                mint_address.clone(),
-                                "mint found in cache but missing from input list".to_string(),
-                            )
-                            .into());
-                        }
-                    },
-                };
-
-                // Create task to run the action in a separate thread.
-                let task = tokio::spawn({
-                    rate_limiter.wait();
-                    let fut = Self::action(RunActionArgs {
-                        client: client.clone(),
-                        keypair: keypair.clone(),
-                        payer: payer.clone(),
-                        mint_account: mint_address,
-                        new_value: new_value.to_string(),
-                        should_append: args.should_append,
-                        priority: args.priority.clone(),
-                    });
-
-                    pb.inc(1);
-
-                    fut
-                });
-
-                // Collect all the tasks in our futures vector.
-                update_tasks.push(task);
-            }
-
-            pb.finish_and_clear();
-
-            let update_tasks_len = update_tasks.len();
-
-            let pb = create_progress_bar("Waiting for requests to resolve...", mint_length as u64);
-
-            // Wait for all the tasks to resolve and push the results to our results vector
-            let mut update_results = Vec::new();
-            for task in update_tasks {
-                update_results.push(task.await.unwrap());
-                // Increment the counter and update the progress bar.
-                pb.inc(1);
-            }
-            pb.finish_and_clear();
-
-            // Partition migration results.
-            let (_update_successful, update_failed): (CacheResults, CacheResults) =
-                update_results.into_iter().partition(Result::is_ok);
-
-            println!("Updates failed: {}", update_failed.len());
-
-            // If some of the migrations failed, check the retry count and re-run if appropriate,
-            // otherwise, break out of the loop and write the cache to disk.
-            if !update_failed.is_empty() && counter < args.retries {
-                counter += 1;
-                println!(
-                    "{}/{} updates failed. Retrying. . .",
-                    &update_failed.len(),
-                    update_tasks_len
-                );
-                cache.update_errors(update_failed);
-                mint_list = cache.keys().map(|m| m.to_string()).collect();
-            } else if update_failed.is_empty() {
-                // None failed so we exit the loop.
-                println!("All actions successfully run!");
-                break;
-            } else {
-                println!("Reached max retries. Writing remaining items to cache.");
-                cache.update_errors(update_failed);
-                cache.write(f)?;
-                break;
-            }
-        }
-
-        Ok(())
+    #[test]
+    fn value_for_looks_up_list_values() {
+        let values = MintValues::from([("a".to_string(), "x".to_string())]);
+        let new_value = NewValue::List(values);
+        assert_eq!(new_value.value_for("a"), Some("x"));
+        assert_eq!(new_value.value_for("b"), None);
     }
 }
