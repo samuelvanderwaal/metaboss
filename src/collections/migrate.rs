@@ -305,7 +305,7 @@ pub async fn migrate_collection(args: MigrateArgs) -> AnyResult<()> {
             counter += 1;
             println!(
                 "{}/{} migrations failed. Retrying. . .",
-                &migrate_failed.len(),
+                migrate_failed.len(),
                 migrate_tasks_len
             );
             cache.update_errors(migrate_failed);

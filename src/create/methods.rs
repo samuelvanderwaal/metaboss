@@ -835,7 +835,7 @@ pub fn create_fungible_22_token(args: CreateFungible22TokenArgs) -> Result<()> {
         destination_token_pubkey.to_string()
     );
 
-    println!("Created in tx: {:?}", &sig);
+    println!("Created in tx: {:?}", sig);
 
     Ok(())
 }
